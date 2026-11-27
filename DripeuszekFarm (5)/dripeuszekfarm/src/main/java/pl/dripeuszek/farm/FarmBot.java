@@ -10,11 +10,14 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.ingame.GenericContainerScreen;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
+import net.minecraft.enchantment.EnchantmentHelper;
+import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.HoeItem;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.registry.RegistryKeys;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.screen.GenericContainerScreenHandler;
 import net.minecraft.screen.slot.SlotActionType;
@@ -171,7 +174,7 @@ public class FarmBot {
             restoreAutoJump(mc);
             return;
         }
-        applyAutoJump(mc);
+        blockJumping(mc, p);
         if (mc.currentScreen != null) {
             if (depositing && mc.currentScreen instanceof GenericContainerScreen gcs) handleChest(mc, p, gcs);
             else stopWalking(mc);
@@ -184,7 +187,7 @@ public class FarmBot {
             if (deposit(mc, p, w)) return;
         }
         if (scanTimer-- <= 0) {
-            scan(mc);
+            scan(mc, w);
             scanTimer = SCAN_INTERVAL;
         }
 
@@ -265,9 +268,9 @@ public class FarmBot {
             hit = new BlockHitResult(aim, Direction.UP, best, false);
         }
 
-        // narzędzia: kilof w głównej ręce do zbierania, marchewki (druga ręka lub slot) do sadzenia, motyka do kopania
+        // narzędzia: kilof anarchiczny / z Fortune w głównej ręce do zbierania, marchewki (offhand lub slot) do sadzenia, motyka do kopania
         if (bestMode == 0) {
-            if (!ensurePickaxe(mc, p)) return;
+            if (!ensurePickaxe(mc, p, w)) return;
         } else if (bestMode == 1) {
             if (!prepPlant(mc, p)) return;
         } else {
@@ -356,354 +359,4 @@ public class FarmBot {
             stopWalking(mc);
             return false;
         }
-        double h = Math.hypot(near.getX() - p.getX(), near.getZ() - p.getZ());
-        if (h > 0.8) walkTo(mc, p, near.getPos());
-        else stopWalking(mc); // stoimy – dropy mają krótkie opóźnienie podniesienia
-        return true;
-    }
-
-    // ---------- odkładanie do skrzyni ----------
-
-    private static int countCarrots(ClientPlayerEntity p) {
-        PlayerInventory inv = p.getInventory();
-        int n = 0;
-        for (int i = 0; i < 36; i++) {
-            ItemStack s = inv.getStack(i);
-            if (s.isOf(Items.CARROT)) n += s.getCount();
-        }
-        ItemStack off = p.getOffHandStack();
-        if (off.isOf(Items.CARROT)) n += off.getCount();
-        return n;
-    }
-
-    private static boolean hasMovable(ClientPlayerEntity p, int total) {
-        PlayerInventory inv = p.getInventory();
-        for (int i = 0; i < 36; i++) {
-            ItemStack s = inv.getStack(i);
-            if (s.isOf(Items.CARROT) && total - s.getCount() >= FarmConfig.keep) return true;
-        }
-        return false;
-    }
-
-    private static boolean depositNeeded(ClientPlayerEntity p) {
-        if (FarmConfig.chest == null || tickCount < chestBlockedUntil) return false;
-        int total = countCarrots(p);
-        if (total - FarmConfig.keep >= 64) return true;
-        PlayerInventory inv = p.getInventory();
-        for (int i = 0; i < 36; i++) {
-            if (inv.getStack(i).isEmpty()) return false; // jest wolne miejsce
-        }
-        return hasMovable(p, total); // ekwipunek pełny
-    }
-
-    /** Idzie do skrzyni i ją otwiera. Zwraca true, gdy zajęło ten tick. */
-    private static boolean deposit(MinecraftClient mc, ClientPlayerEntity p, ClientWorld w) {
-        BlockPos c = FarmConfig.chest;
-        depositing = true;
-        if (w.getBlockState(c).isAir()) {
-            abortDeposit(mc, "\u00a7cW zaznaczonym miejscu nie ma skrzyni");
-            return false;
-        }
-        Vec3d eye = p.getEyePos();
-        Vec3d top = Vec3d.of(c).add(0.5, 0.95, 0.5);
-        double horiz = Math.hypot(top.x - p.getX(), top.z - p.getZ());
-        if (horiz > 2.5 || eye.distanceTo(top) > REACH) {
-            if (++depWalkTicks > 400) {
-                abortDeposit(mc, "\u00a7cNie mogę dojść do skrzyni");
-                return false;
-            }
-            walkTo(mc, p, top);
-            return true;
-        }
-        stopWalking(mc);
-        depWalkTicks = 0;
-        float err = rotateToward(mc, p, top);
-        depAim++;
-        if (err > 6f && depAim < 40) return true;
-        if (cooldown > 0) return true;
-        BlockHitResult hit = crosshairHit(mc, c, 0);
-        if (hit == null) {
-            if (depAim < 14) return true;
-            hit = new BlockHitResult(top, Direction.UP, c, false);
-        }
-        if (++openTries > 6) {
-            abortDeposit(mc, "\u00a7cNie mogę otworzyć skrzyni");
-            return false;
-        }
-        mc.interactionManager.interactBlock(p, Hand.MAIN_HAND, hit);
-        p.swingHand(Hand.MAIN_HAND);
-        cooldown = 10 + RNG.nextInt(5);
-        return true;
-    }
-
-    private static void abortDeposit(MinecraftClient mc, String message) {
-        depositing = false;
-        openTries = 0;
-        depWalkTicks = 0;
-        depAim = 0;
-        chestBlockedUntil = tickCount + 600; // 30 s przerwy
-        stopWalking(mc);
-        msg(mc, message);
-    }
-
-    private static void handleChest(MinecraftClient mc, ClientPlayerEntity p, GenericContainerScreen gcs) {
-        openTries = 0;
-        if (chestCd > 0) {
-            chestCd--;
-            return;
-        }
-        GenericContainerScreenHandler h = gcs.getScreenHandler();
-        int chestSlots = h.getRows() * 9;
-        int total = countCarrots(p);
-        if (total == lastTotal) chestFails++;
-        else chestFails = 0;
-        lastTotal = total;
-        if (chestFails >= 6) {
-            finishDeposit(mc, p, true);
-            return;
-        }
-        for (int i = chestSlots; i < h.slots.size(); i++) {
-            ItemStack s = h.getSlot(i).getStack();
-            if (s.isOf(Items.CARROT) && total - s.getCount() >= FarmConfig.keep) {
-                mc.interactionManager.clickSlot(h.syncId, i, 0, SlotActionType.QUICK_MOVE, p);
-                chestCd = Math.max(1, FarmConfig.delay) + RNG.nextInt(2);
-                return;
-            }
-        }
-        finishDeposit(mc, p, false);
-    }
-
-    private static void finishDeposit(MinecraftClient mc, ClientPlayerEntity p, boolean chestFull) {
-        p.closeHandledScreen();
-        depositing = false;
-        chestFails = 0;
-        lastTotal = -1;
-        chestCd = 0;
-        depAim = 0;
-        if (chestFull) {
-            chestBlockedUntil = tickCount + 1200; // 60 s
-            msg(mc, "\u00a7cSkrzynia pełna – wracam do farmienia, spróbuję za minutę");
-        } else {
-            msg(mc, "\u00a7aMarchewki odłożone do skrzyni");
-        }
-    }
-
-    // ---------- skanowanie ----------
-
-    private static void scan(MinecraftClient mc) {
-        ClientWorld w = mc.world;
-        ClientPlayerEntity p = mc.player;
-        for (List<BlockPos> l : lists) l.clear();
-
-        BlockPos o = p.getBlockPos();
-        int r = FarmConfig.radius;
-        long r2 = (long) r * r;
-
-        Zone hz = FarmConfig.harvest;
-        Zone pz = plantZone();
-        Zone tz = FarmConfig.till;
-
-        BlockPos.Mutable m = new BlockPos.Mutable();
-        for (int x = o.getX() - r; x <= o.getX() + r; x++) {
-            for (int z = o.getZ() - r; z <= o.getZ() + r; z++) {
-                long dx = x - o.getX(), dz = z - o.getZ();
-                if (dx * dx + dz * dz > r2) continue;
-                if (!w.isChunkLoaded(x >> 4, z >> 4)) continue;
-                for (int y = o.getY() - Y_RANGE; y <= o.getY() + Y_RANGE; y++) {
-                    m.set(x, y, z);
-                    BlockState s = w.getBlockState(m);
-                    Block b = s.getBlock();
-                    if (b instanceof CarrotsBlock c) {
-                        if (c.isMature(s) && (!hz.isSet() || hz.contains(m))) lists[0].add(m.toImmutable());
-                    } else if (b == Blocks.FARMLAND) {
-                        if (w.getBlockState(m.up()).isAir() && (!pz.isSet() || pz.contains(m))) lists[1].add(m.toImmutable());
-                    } else if (tz.isSet() && tz.contains(m) && (b == Blocks.DIRT || b == Blocks.GRASS_BLOCK || b == Blocks.DIRT_PATH)) {
-                        if (w.getBlockState(m.up()).isAir()) lists[2].add(m.toImmutable());
-                    }
-                }
-            }
-        }
-    }
-
-    private static boolean valid(int mode, BlockPos pos, ClientWorld w) {
-        BlockState s = w.getBlockState(pos);
-        return switch (mode) {
-            case 0 -> s.getBlock() instanceof CarrotsBlock c && c.isMature(s);
-            case 1 -> s.isOf(Blocks.FARMLAND) && w.getBlockState(pos.up()).isAir();
-            default -> (s.isOf(Blocks.DIRT) || s.isOf(Blocks.GRASS_BLOCK) || s.isOf(Blocks.DIRT_PATH))
-                    && w.getBlockState(pos.up()).isAir();
-        };
-    }
-
-    /** Punkt celowania z lekkim losowym przesunięciem (inny przy każdym bloku). */
-    private static Vec3d aimPoint(int mode, BlockPos pos) {
-        double y = mode == 0 ? 0.30 : 0.94;
-        return new Vec3d(pos.getX() + 0.5 + offX, pos.getY() + y, pos.getZ() + 0.5 + offZ);
-    }
-
-    private static BlockHitResult crosshairHit(MinecraftClient mc, BlockPos pos, int mode) {
-        if (mc.crosshairTarget instanceof BlockHitResult b
-                && b.getType() == HitResult.Type.BLOCK
-                && b.getBlockPos().equals(pos)
-                && (mode == 0 || b.getSide() == Direction.UP)) {
-            return b;
-        }
-        return null;
-    }
-
-    // ---------- kamera i ruch ----------
-
-    /**
-     * Płynny, "ludzki" obrót: ułamek pozostałego kąta z losowością, ograniczony prędkością z menu,
-     * kwantyzowany do skoku myszy (GCD czułości), przez changeLookDirection jak prawdziwa mysz.
-     * Zwraca pozostały błąd w stopniach.
-     */
-    private static float rotateToward(MinecraftClient mc, ClientPlayerEntity p, Vec3d aim) {
-        Vec3d eye = p.getEyePos();
-        double dx = aim.x - eye.x, dy = aim.y - eye.y, dz = aim.z - eye.z;
-        double h = Math.sqrt(dx * dx + dz * dz);
-        float ty = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float tp = MathHelper.clamp((float) -Math.toDegrees(Math.atan2(dy, h)), -90f, 90f);
-
-        double sens = mc.options.getMouseSensitivity().getValue();
-        double f = sens * 0.6 + 0.2;
-        double g = f * f * f * 8.0;   // jednostka ruchu myszy
-        double gcd = g * 0.15;        // stopnie na 1 skok myszy
-
-        float dyaw = MathHelper.wrapDegrees(ty - p.getYaw());
-        float dpitch = tp - p.getPitch();
-        int cy = counts(dyaw, gcd, FarmConfig.camSpeed);
-        int cp = counts(dpitch, gcd, FarmConfig.camSpeed * 0.7f);
-        if (cy != 0 || cp != 0) p.changeLookDirection(cy * g, cp * g);
-
-        lastYawErr = Math.abs(MathHelper.wrapDegrees(ty - p.getYaw()));
-        return Math.max(lastYawErr, Math.abs(tp - p.getPitch()));
-    }
-
-    private static int counts(float d, double gcd, float cap) {
-        float ad = Math.abs(d);
-        if (ad < gcd * 0.6) return 0;
-        float step = ad * (0.16f + RNG.nextFloat() * 0.14f);
-        step = Math.max(step, 0.6f);
-        step = Math.min(step, cap);
-        step = Math.min(step, ad);
-        step *= 0.88f + RNG.nextFloat() * 0.24f;
-        int c = Math.max(1, Math.round((float) (step / gcd)));
-        return d < 0 ? -c : c;
-    }
-
-    private static void walkTo(MinecraftClient mc, ClientPlayerEntity p, Vec3d aim) {
-        rotateToward(mc, p, aim);
-        // idziemy do przodu dopiero, gdy patrzymy mniej więcej w dobrą stronę
-        mc.options.forwardKey.setPressed(lastYawErr < 40f);
-        // nigdy nie skaczemy (skok na grządkę mógłby ją podeptać)
-        walking = true;
-    }
-
-    private static void stopWalking(MinecraftClient mc) {
-        if (walking && mc != null && mc.options != null) {
-            mc.options.forwardKey.setPressed(false);
-        }
-        walking = false;
-    }
-
-    // ---------- narzędzia ----------
-
-    private static int pickScore(ItemStack s) {
-        if (s.isEmpty() || !s.isIn(ItemTags.PICKAXES)) return 0;
-        String n = s.getName().getString().toLowerCase();
-        String want = FarmConfig.pickaxeName == null ? "" : FarmConfig.pickaxeName.toLowerCase();
-        return (!want.isEmpty() && n.contains(want)) ? 2 : 1;
-    }
-
-    /** Kilof w głównej ręce. Zwraca false na tick, w którym zmieniamy slot (serwer musi się zsynchronizować). */
-    private static boolean ensurePickaxe(MinecraftClient mc, ClientPlayerEntity p) {
-        if (!FarmConfig.usePickaxe) return true;
-        PlayerInventory inv = p.getInventory();
-        int best = -1, bestScore = 0;
-        for (int i = 0; i < 36; i++) {
-            int sc = pickScore(inv.getStack(i));
-            if (sc > bestScore) {
-                bestScore = sc;
-                best = i;
-            }
-        }
-        if (best < 0) return true; // brak kilofa – zbieramy czym się da
-        if (pickScore(inv.getStack(inv.selectedSlot)) >= bestScore) return true;
-        if (best < 9) {
-            inv.selectedSlot = best;
-        } else {
-            mc.interactionManager.clickSlot(p.playerScreenHandler.syncId, best, inv.selectedSlot, SlotActionType.SWAP, p);
-        }
-        return false;
-    }
-
-    /**
-     * Sadzenie: marchewki w drugiej ręce (jeśli jest pusta albo już ma marchewki), inaczej zamiana slotu.
-     * Nie ruszamy drugiej ręki, gdy trzyma coś innego (np. totem).
-     */
-    private static boolean prepPlant(MinecraftClient mc, ClientPlayerEntity p) {
-        ItemStack off = p.getOffHandStack();
-        if (FarmConfig.offhandPlant && (off.isEmpty() || off.isOf(Items.CARROT))) {
-            if (off.isOf(Items.CARROT)) {
-                plantHand = Hand.OFF_HAND;
-                return true;
-            }
-            PlayerInventory inv = p.getInventory();
-            for (int i = 0; i < 36; i++) {
-                if (inv.getStack(i).isOf(Items.CARROT)) {
-                    int slot = i < 9 ? 36 + i : i;
-                    mc.interactionManager.clickSlot(p.playerScreenHandler.syncId, slot, 40, SlotActionType.SWAP, p);
-                    return false;
-                }
-            }
-            return false;
-        }
-        plantHand = Hand.MAIN_HAND;
-        return selectItem(mc, p, s -> s.isOf(Items.CARROT));
-    }
-
-    // ---------- auto-skok z ustawień gry ----------
-
-    private static void applyAutoJump(MinecraftClient mc) {
-        if (mc.options == null) return;
-        if (savedAutoJump == null) savedAutoJump = mc.options.getAutoJump().getValue();
-        if (mc.options.getAutoJump().getValue()) mc.options.getAutoJump().setValue(false);
-    }
-
-    private static void restoreAutoJump(MinecraftClient mc) {
-        if (savedAutoJump != null && mc != null && mc.options != null) {
-            mc.options.getAutoJump().setValue(savedAutoJump);
-        }
-        savedAutoJump = null;
-    }
-
-    // ---------- ekwipunek ----------
-
-    private static boolean has(ClientPlayerEntity p, Predicate<ItemStack> pred) {
-        PlayerInventory inv = p.getInventory();
-        for (int i = 0; i < 36; i++) {
-            if (pred.test(inv.getStack(i))) return true;
-        }
-        return false;
-    }
-
-    /** Wybiera przedmiot na pasku; jeśli jest tylko w plecaku, zamienia go na aktualny slot (wtedy zwraca false na ten tick). */
-    private static boolean selectItem(MinecraftClient mc, ClientPlayerEntity p, Predicate<ItemStack> pred) {
-        PlayerInventory inv = p.getInventory();
-        if (pred.test(inv.getStack(inv.selectedSlot))) return true;
-        for (int i = 0; i < 9; i++) {
-            if (pred.test(inv.getStack(i))) {
-                inv.selectedSlot = i;
-                return true;
-            }
-        }
-        for (int i = 9; i < 36; i++) {
-            if (pred.test(inv.getStack(i))) {
-                mc.interactionManager.clickSlot(p.playerScreenHandler.syncId, i, inv.selectedSlot, SlotActionType.SWAP, p);
-                return false;
-            }
-        }
-        return false;
-    }
-}
+        double h = Math.hypot(
