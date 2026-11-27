@@ -359,4 +359,70 @@ public class FarmBot {
             stopWalking(mc);
             return false;
         }
-        double h = Math.hypot(
+        double h = Math.hypot(near.getX() - p.getX(), near.getZ() - p.getZ());
+        if (h > 0.8) walkTo(mc, p, near.getPos());
+        else stopWalking(mc); // stoimy – dropy mają krótkie opóźnienie podniesienia
+        return true;
+    }
+
+    // ---------- odkładanie do skrzyni ----------
+
+    private static int countCarrots(ClientPlayerEntity p) {
+        PlayerInventory inv = p.getInventory();
+        int n = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack s = inv.getStack(i);
+            if (s.isOf(Items.CARROT)) n += s.getCount();
+        }
+        ItemStack off = p.getOffHandStack();
+        if (off.isOf(Items.CARROT)) n += off.getCount();
+        return n;
+    }
+
+    private static boolean hasMovable(ClientPlayerEntity p, int total) {
+        PlayerInventory inv = p.getInventory();
+        for (int i = 0; i < 36; i++) {
+            ItemStack s = inv.getStack(i);
+            if (s.isOf(Items.CARROT) && total - s.getCount() >= FarmConfig.keep) return true;
+        }
+        return false;
+    }
+
+    private static boolean depositNeeded(ClientPlayerEntity p) {
+        if (FarmConfig.chest == null || tickCount < chestBlockedUntil) return false;
+        int total = countCarrots(p);
+        if (total - FarmConfig.keep >= 64) return true;
+        PlayerInventory inv = p.getInventory();
+        for (int i = 0; i < 36; i++) {
+            if (inv.getStack(i).isEmpty()) return false; // jest wolne miejsce
+        }
+        return hasMovable(p, total); // ekwipunek pełny
+    }
+
+    /** Idzie do skrzyni i ją otwiera. Zwraca true, gdy zajęło ten tick. */
+    private static boolean deposit(MinecraftClient mc, ClientPlayerEntity p, ClientWorld w) {
+        BlockPos c = FarmConfig.chest;
+        depositing = true;
+        if (w.getBlockState(c).isAir()) {
+            abortDeposit(mc, "\u00a7cW zaznaczonym miejscu nie ma skrzyni");
+            return false;
+        }
+        Vec3d eye = p.getEyePos();
+        Vec3d top = Vec3d.of(c).add(0.5, 0.95, 0.5);
+        double horiz = Math.hypot(top.x - p.getX(), top.z - p.getZ());
+        if (horiz > 2.5 || eye.distanceTo(top) > REACH) {
+            if (++depWalkTicks > 400) {
+                abortDeposit(mc, "\u00a7cNie mogę dojść do skrzyni");
+                return false;
+            }
+            walkTo(mc, p, top);
+            return true;
+        }
+        stopWalking(mc);
+        depWalkTicks = 0;
+        float err = rotateToward(mc, p, top);
+        depAim++;
+        if (err > 6f && depAim < 40) return true;
+        if (cooldown > 0) return true;
+        BlockHitResult hit = crosshairHit(mc, c, 0);
+        if (hit == null) {
