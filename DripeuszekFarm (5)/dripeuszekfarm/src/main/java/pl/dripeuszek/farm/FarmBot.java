@@ -38,15 +38,12 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 public class FarmBot {
-    /** Przy zbieraniu/sadzeniu podchodzimy blisko (poziomo), żeby od razu podnosić dropy. */
     private static final double CLOSE = 1.3;
-    /** Zasięg dla kopania, skrzyni i trybu bez chodzenia. */
     private static final double REACH = 3.8;
     private static final int SCAN_INTERVAL = 20;
     private static final int Y_RANGE = 4;
     private static final Random RNG = new Random();
 
-    // tryby: 0 = zbieranie, 1 = sadzenie, 2 = kopanie (motyka)
     @SuppressWarnings("unchecked")
     private static final List<BlockPos>[] lists = new List[]{new ArrayList<BlockPos>(), new ArrayList<BlockPos>(), new ArrayList<BlockPos>()};
     private static final Set<BlockPos> blacklist = new HashSet<>();
@@ -69,14 +66,12 @@ public class FarmBot {
     private static Hand plantHand = Hand.MAIN_HAND;
     private static Boolean savedAutoJump = null;
 
-    // odkładanie do skrzyni
     private static long tickCount = 0;
     private static boolean depositing = false;
     private static long chestBlockedUntil = 0;
     private static int depWalkTicks = 0, depAim = 0, openTries = 0, chestFails = 0, lastTotal = -1, chestCd = 0;
     private static boolean selectingChest = false;
 
-    // zaznaczanie stref
     private static Zone selecting = null;
     private static String selectingName = "";
     private static int selStep = 0;
@@ -106,8 +101,6 @@ public class FarmBot {
         chestCd = 0;
         stopWalking(mc);
     }
-
-    // ---------- zaznaczanie ----------
 
     public static void startSelect(MinecraftClient mc, Zone zone, String name) {
         selecting = zone;
@@ -164,8 +157,6 @@ public class FarmBot {
         if (mc.player != null) mc.player.sendMessage(Text.literal(s), true);
     }
 
-    // ---------- główna pętla ----------
-
     public static void tick(MinecraftClient mc) {
         ClientPlayerEntity p = mc.player;
         tickCount++;
@@ -194,14 +185,12 @@ public class FarmBot {
         boolean haveCarrot = has(p, s -> s.isOf(Items.CARROT)) || p.getOffHandStack().isOf(Items.CARROT);
         boolean haveHoe = has(p, s -> s.getItem() instanceof HoeItem);
 
-        // brak marchewek do sadzenia -> najpierw zbierz to, co leży na ziemi
         if (!haveCarrot && pickup(mc, p, w)) return;
 
         Vec3d pos = p.getPos();
         BlockPos best = null;
         int bestMode = -1;
 
-        // zbieranie i sadzenie liczone razem: sadzenie ma pierwszeństwo, gdy jest tuż obok (świeżo zebrana grządka)
         BlockPos hv = nearest(0, w, pos, 1.0);
         double hs = nearScore;
         BlockPos pl = haveCarrot ? nearest(1, w, pos, 0.25) : null;
@@ -243,7 +232,7 @@ public class FarmBot {
         double range = bestMode == 2 ? REACH : (FarmConfig.walk ? CLOSE : REACH);
 
         if (horiz > range || eye.distanceTo(aim) > 4.4) {
-            if (++walkTicks > 220) { // utknął – olewamy ten cel
+            if (++walkTicks > 220) {
                 blacklist.add(best);
                 currentTarget = null;
                 stopWalking(mc);
@@ -256,173 +245,6 @@ public class FarmBot {
         stopWalking(mc);
         walkTicks = 0;
 
-        // płynne celowanie; akcja dopiero, gdy kamera jest już prawie na celu
         float err = rotateToward(mc, p, aim);
         aimTicks++;
-        if (err > 6f && aimTicks < 40) return;
-        if (cooldown > 0) return;
-
-        BlockHitResult hit = crosshairHit(mc, best, bestMode);
-        if (hit == null) {
-            if (aimTicks < 14) return; // jeszcze czekamy, aż celownik trafi w blok
-            hit = new BlockHitResult(aim, Direction.UP, best, false);
-        }
-
-        // narzędzia: kilof anarchiczny / z Fortune w głównej ręce do zbierania, marchewki (offhand lub slot) do sadzenia, motyka do kopania
-        if (bestMode == 0) {
-            if (!ensurePickaxe(mc, p, w)) return;
-        } else if (bestMode == 1) {
-            if (!prepPlant(mc, p)) return;
-        } else {
-            if (!selectItem(mc, p, s -> s.getItem() instanceof HoeItem)) return;
-        }
-
-        if (best.equals(lastActed)) acts++;
-        else {
-            lastActed = best;
-            acts = 1;
-        }
-        if (acts > 8) { // serwer nie przyjmuje akcji – olewamy
-            blacklist.add(best);
-            acts = 0;
-            return;
-        }
-
-        switch (bestMode) {
-            case 0 -> {
-                mc.interactionManager.attackBlock(best, hit.getSide());
-                p.swingHand(Hand.MAIN_HAND);
-                // grządka pod zebraną marchewką od razu trafia na listę sadzenia
-                BlockPos farmland = best.down();
-                Zone pz = plantZone();
-                if (!pz.isSet() || pz.contains(farmland)) lists[1].add(farmland);
-            }
-            case 1 -> {
-                mc.interactionManager.interactBlock(p, plantHand, hit);
-                p.swingHand(plantHand);
-            }
-            default -> {
-                mc.interactionManager.interactBlock(p, Hand.MAIN_HAND, hit);
-                p.swingHand(Hand.MAIN_HAND);
-                Zone pz = plantZone();
-                if (!pz.isSet() || pz.contains(best)) lists[1].add(best);
-            }
-        }
-        cooldown = FarmConfig.delay + RNG.nextInt(3);
-        if (RNG.nextInt(35) == 0) cooldown += 5 + RNG.nextInt(8); // czasem krótka "chwila zastanowienia"
-    }
-
-    private static Zone plantZone() {
-        return FarmConfig.plant.isSet() ? FarmConfig.plant : FarmConfig.harvest;
-    }
-
-    private static BlockPos nearest(int m, ClientWorld w, Vec3d pos, double scale) {
-        BlockPos best = null;
-        double bs = Double.MAX_VALUE;
-        lists[m].removeIf(bp -> !valid(m, bp, w));
-        for (BlockPos bp : lists[m]) {
-            if (blacklist.contains(bp)) continue;
-            double dx = bp.getX() + 0.5 - pos.x, dz = bp.getZ() + 0.5 - pos.z;
-            double h2 = dx * dx + dz * dz;
-            if (!FarmConfig.walk && h2 > REACH * REACH) continue;
-            double s = h2 * scale;
-            if (s < bs) {
-                bs = s;
-                best = bp;
-            }
-        }
-        nearScore = bs;
-        return best;
-    }
-
-    /** Podnoszenie wyrzuconych marchewek. Zwraca true, gdy zajęło ten tick. */
-    private static boolean pickup(MinecraftClient mc, ClientPlayerEntity p, ClientWorld w) {
-        if (tickCount < pickupBlockedUntil) return false;
-        List<ItemEntity> items = w.getEntitiesByClass(ItemEntity.class,
-                p.getBoundingBox().expand(12, 4, 12), e -> e.getStack().isOf(Items.CARROT));
-        if (items.isEmpty()) {
-            pickupTicks = 0;
-            return false;
-        }
-        ItemEntity near = null;
-        double bd = Double.MAX_VALUE;
-        for (ItemEntity e : items) {
-            double d = e.squaredDistanceTo(p);
-            if (d < bd) {
-                bd = d;
-                near = e;
-            }
-        }
-        if (++pickupTicks > 150) {
-            pickupBlockedUntil = tickCount + 200;
-            pickupTicks = 0;
-            stopWalking(mc);
-            return false;
-        }
-        double h = Math.hypot(near.getX() - p.getX(), near.getZ() - p.getZ());
-        if (h > 0.8) walkTo(mc, p, near.getPos());
-        else stopWalking(mc); // stoimy – dropy mają krótkie opóźnienie podniesienia
-        return true;
-    }
-
-    // ---------- odkładanie do skrzyni ----------
-
-    private static int countCarrots(ClientPlayerEntity p) {
-        PlayerInventory inv = p.getInventory();
-        int n = 0;
-        for (int i = 0; i < 36; i++) {
-            ItemStack s = inv.getStack(i);
-            if (s.isOf(Items.CARROT)) n += s.getCount();
-        }
-        ItemStack off = p.getOffHandStack();
-        if (off.isOf(Items.CARROT)) n += off.getCount();
-        return n;
-    }
-
-    private static boolean hasMovable(ClientPlayerEntity p, int total) {
-        PlayerInventory inv = p.getInventory();
-        for (int i = 0; i < 36; i++) {
-            ItemStack s = inv.getStack(i);
-            if (s.isOf(Items.CARROT) && total - s.getCount() >= FarmConfig.keep) return true;
-        }
-        return false;
-    }
-
-    private static boolean depositNeeded(ClientPlayerEntity p) {
-        if (FarmConfig.chest == null || tickCount < chestBlockedUntil) return false;
-        int total = countCarrots(p);
-        if (total - FarmConfig.keep >= 64) return true;
-        PlayerInventory inv = p.getInventory();
-        for (int i = 0; i < 36; i++) {
-            if (inv.getStack(i).isEmpty()) return false; // jest wolne miejsce
-        }
-        return hasMovable(p, total); // ekwipunek pełny
-    }
-
-    /** Idzie do skrzyni i ją otwiera. Zwraca true, gdy zajęło ten tick. */
-    private static boolean deposit(MinecraftClient mc, ClientPlayerEntity p, ClientWorld w) {
-        BlockPos c = FarmConfig.chest;
-        depositing = true;
-        if (w.getBlockState(c).isAir()) {
-            abortDeposit(mc, "\u00a7cW zaznaczonym miejscu nie ma skrzyni");
-            return false;
-        }
-        Vec3d eye = p.getEyePos();
-        Vec3d top = Vec3d.of(c).add(0.5, 0.95, 0.5);
-        double horiz = Math.hypot(top.x - p.getX(), top.z - p.getZ());
-        if (horiz > 2.5 || eye.distanceTo(top) > REACH) {
-            if (++depWalkTicks > 400) {
-                abortDeposit(mc, "\u00a7cNie mogę dojść do skrzyni");
-                return false;
-            }
-            walkTo(mc, p, top);
-            return true;
-        }
-        stopWalking(mc);
-        depWalkTicks = 0;
-        float err = rotateToward(mc, p, top);
-        depAim++;
-        if (err > 6f && depAim < 40) return true;
-        if (cooldown > 0) return true;
-        BlockHitResult hit = crosshairHit(mc, c, 0);
-        if (hit == null) {
+        if (err >
